@@ -1,7 +1,8 @@
-"""Persistent gRPC server that calls a deployed Python main(input_bytes, args) function."""
+"""Persistent gRPC server for Python main() or main(input_bytes, args) functions."""
 import asyncio
 import logging
 import importlib.util
+import inspect
 import os
 import signal
 import sys
@@ -20,6 +21,7 @@ class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
     def __init__(self, code_path):
         self.code_path = Path(code_path).resolve()
         self.function = None
+        self.accepts_arguments = True
 
     def load_source(self):
         source_dir = str(self.code_path.parent)
@@ -33,7 +35,9 @@ class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
         if not callable(function):
             function = getattr(module, 'execute', None)
         if not callable(function):
-            raise ValueError('Python function must define main(input_bytes, args) or execute(input_bytes, args)')
+            raise ValueError('Python function must define main() or execute()')
+        # Check whether the function declares any parameters.
+        self.accepts_arguments = bool(inspect.signature(function).parameters)
         self.function = function
         LOG.info('Loaded Python function from %s', self.code_path)
 
@@ -41,7 +45,9 @@ class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
         with trace.get_tracer(__name__).start_as_current_span('function.python'):
             if self.function is None:
                 self.load_source()
-            return self.function(input_bytes, args)
+            if self.accepts_arguments:
+                return self.function(input_bytes, args)
+            return self.function()
 
     async def Execute(self, request, context):
         with function_span(request, context):

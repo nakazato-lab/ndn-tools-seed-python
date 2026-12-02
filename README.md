@@ -6,6 +6,12 @@
 
 ![reschedule](docs/images/reschedule.png)
 
+### Python functions
+
+Use `main()` when no inputs are needed, or `main(input_bytes, args)` to receive
+binary input and string arguments. Existing `execute` functions are also supported;
+`main` takes precedence when both are defined. Return `str`, `bytes`, or `None`.
+
 ### 補足
 - Invoker Jobは、ndnc runの実行のみ行い言語仕様の中でInterest Packetの送信を行なっている。関数やデータのキャッシュも行う。
     - キャッシュがあれば：コードをローカル実行
