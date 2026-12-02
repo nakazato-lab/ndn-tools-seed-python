@@ -10,6 +10,7 @@ import function_pb2_grpc
 from ndn_runtime import DeployedFunction
 from package_receiver import PackageReceiver
 from tracing import setup_tracing, function_span
+from pathlib import Path
 
 LOG = logging.getLogger(__name__)
 
@@ -36,6 +37,15 @@ class FunctionRuntimeServicer(PackageReceiver, function_pb2_grpc.FunctionRuntime
                 remaining = context.time_remaining()
                 async with asyncio.timeout(min(remaining, 20) if remaining is not None else 20):
                     result = await self.function.execute(list(request.args))
+
+                try:
+                    peak_path = Path("/sys/fs/cgroup/memory.peak")
+                    memory_peak_bytes= int(peak_path.read_text())
+                    memory_peak_mib = memory_peak_bytes / 1024 /1024
+                    LOG.info('Memory_peak when %s finished：%.2f MiB', request.name, memory_peak_mib)
+                except (OSError, ValueError) as exc:
+                    LOG.warning('Could not read memory.peak: %s',exc)
+
                 if isinstance(result, bytes):
                     LOG.info('Executed %s: binary result (%d bytes)', request.name, len(result))
                     return function_pb2.FunctionResponse(binary_result=result)
