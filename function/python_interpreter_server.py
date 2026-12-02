@@ -1,4 +1,4 @@
-"""Persistent gRPC server that calls a deployed Python execute(input_bytes, args) function."""
+"""Persistent gRPC server that calls a deployed Python main(input_bytes, args) function."""
 import asyncio
 import logging
 import importlib.util
@@ -29,9 +29,12 @@ class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
-        if not callable(getattr(module, 'execute', None)):
-            raise ValueError('Python function must define execute(input_bytes, args)')
-        self.function = module.execute
+        function = getattr(module, 'main', None)
+        if not callable(function):
+            function = getattr(module, 'execute', None)
+        if not callable(function):
+            raise ValueError('Python function must define main(input_bytes, args) or execute(input_bytes, args)')
+        self.function = function
         LOG.info('Loaded Python function from %s', self.code_path)
 
     def execute(self, input_bytes, args):
@@ -51,7 +54,7 @@ class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
                 if isinstance(result, bytes):
                     return function_pb2.ExecutionResult(binary_result=result)
                 if not isinstance(result, str) and result is not None:
-                    raise TypeError('execute() must return bytes, str, or None')
+                    raise TypeError('Python function must return bytes, str, or None')
                 return function_pb2.ExecutionResult(result=result or '')
             except Exception as exc:
                 LOG.exception('Function execution failed')
