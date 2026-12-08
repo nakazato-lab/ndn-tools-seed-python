@@ -50,13 +50,16 @@ class FunctionRuntimeServicer(PackageReceiver, function_pb2_grpc.FunctionRuntime
                 
                 try:
                     if cpu_usage_before is not None:
-                       cpu_usage_after= read_cpu_usage_usec(cpu_usage_path)
-                       delta_cpu_usage_usec = cpu_usage_after - cpu_usage_before
-                       cpu_count_end_time = time.monotonic()
-                       elapsed_seconds = cpu_count_end_time - cpu_count_star_time
-                       if elapsed_seconds > 0:
-                        average_cores = ( delta_cpu_usage_usec / 1000000) / elapsed_seconds
-                        LOG.info('Average container CPU during %s: %.2f cores', request.name, average_cores)
+                        cpu_usage_after = read_cpu_usage_usec(cpu_usage_path)
+                        delta_cpu_usage_usec = cpu_usage_after - cpu_usage_before
+                        cpu_count_end_time = time.monotonic()
+                        elapsed_seconds = cpu_count_end_time - cpu_count_star_time
+                        if elapsed_seconds > 0:
+                            average_cores = (delta_cpu_usage_usec / 1_000_000) / elapsed_seconds
+                            LOG.info(
+                                'Container CPU during %s: delta=%d us, elapsed=%.9f s, average=%.6f cores',
+                                request.name, delta_cpu_usage_usec, elapsed_seconds, average_cores,
+                            )
                 except (OSError, ValueError) as exc:
                     LOG.warning('Could not read cpu.stat: %s',exc)
 
