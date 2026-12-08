@@ -7,8 +7,6 @@ import sys
 import grpc
 import function_pb2
 import function_pb2_grpc
-
-import time
 from ndn_runtime import DeployedFunction
 from package_receiver import PackageReceiver
 from tracing import setup_tracing, function_span
@@ -36,29 +34,9 @@ class FunctionRuntimeServicer(PackageReceiver, function_pb2_grpc.FunctionRuntime
             if request.HasField('binary_input'):
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, 'Binary arguments require the Python runtime')
             try:
-                try:
-                    cpu_usage_path = Path("/sys/fs/cgroup/cpu.stat")
-                    cpu_usage_before= read_cpu_usage_usec(cpu_usage_path)
-                    cpu_count_star_time = time.monotonic()
-                except (OSError, ValueError) as exc:
-                    cpu_usage_before = None
-                    LOG.warning('Could not read cpu_usage_before: %s',exc)
-
                 remaining = context.time_remaining()
                 async with asyncio.timeout(min(remaining, 20) if remaining is not None else 20):
                     result = await self.function.execute(list(request.args))
-                
-                try:
-                    if cpu_usage_before is not None:
-                       cpu_usage_after= read_cpu_usage_usec(cpu_usage_path)
-                       delta_cpu_usage_usec = cpu_usage_after - cpu_usage_before
-                       cpu_count_end_time = time.monotonic()
-                       elapsed_seconds = cpu_count_end_time - cpu_count_star_time
-                       if elapsed_seconds > 0:
-                        average_cores = ( delta_cpu_usage_usec / 1000000) / elapsed_seconds
-                        LOG.info('Average container CPU during %s: %.2f cores', request.name, average_cores)
-                except (OSError, ValueError) as exc:
-                    LOG.warning('Could not read cpu.stat: %s',exc)
 
                 try:
                     peak_path = Path("/sys/fs/cgroup/memory.peak")
@@ -101,13 +79,6 @@ async def serve(port, code_path):
     finally:
         if provider is not None:
             provider.shutdown()
-
-def read_cpu_usage_usec(path):
-    for line in path.read_text().splitlines():
-        key, value = line.split()
-        if key == "usage_usec":
-            return int(value)
-    raise ValueError("usage_usec is missing from cpu.stat")
 
 
 if __name__ == '__main__':
