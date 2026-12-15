@@ -15,6 +15,18 @@ from opentelemetry import trace
 from tracing import setup_tracing, function_span
 
 LOG = logging.getLogger(__name__)
+MEMORY_PEAK_PATH = Path('/sys/fs/cgroup/memory.peak')
+
+
+def log_memory_peak(function_name):
+    try:
+        peak_bytes = int(MEMORY_PEAK_PATH.read_text())
+        LOG.info(
+            'Container memory peak after %s: %d bytes (%.2f MiB)',
+            function_name, peak_bytes, peak_bytes / (1024 ** 2),
+        )
+    except (OSError, ValueError) as exc:
+        LOG.warning('Could not read memory.peak after executing %s: %s', function_name, exc)
 
 
 class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
@@ -57,10 +69,11 @@ class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
             try:
                 input_bytes = request.binary_input if request.HasField('binary_input') else None
                 result = self.execute(input_bytes, list(request.args))
+                if result is not None and not isinstance(result, (bytes, str)):
+                    raise TypeError('Python function must return bytes, str, or None')
+                log_memory_peak(request.name)
                 if isinstance(result, bytes):
                     return function_pb2.ExecutionResult(binary_result=result)
-                if not isinstance(result, str) and result is not None:
-                    raise TypeError('Python function must return bytes, str, or None')
                 return function_pb2.ExecutionResult(result=result or '')
             except Exception as exc:
                 LOG.exception('Function execution failed')
