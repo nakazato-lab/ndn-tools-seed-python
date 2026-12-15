@@ -6,6 +6,7 @@ import inspect
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 import grpc
@@ -15,10 +16,34 @@ from opentelemetry import trace
 from tracing import setup_tracing, function_span
 
 LOG = logging.getLogger(__name__)
+CPU_STAT_PATH = Path('/sys/fs/cgroup/cpu.stat')
 MEMORY_PEAK_PATH = Path('/sys/fs/cgroup/memory.peak')
 
 
-def log_memory_peak(function_name):
+def read_cpu_sample():
+    for line in CPU_STAT_PATH.read_text().splitlines():
+        key, _, value = line.partition(' ')
+        if key == 'usage_usec':
+            return int(value), time.monotonic()
+    raise ValueError('usage_usec is missing from cpu.stat')
+
+
+def log_resource_usage(function_name, cpu_before):
+    if cpu_before is not None:
+        try:
+            usage_before, time_before = cpu_before
+            usage_after, time_after = read_cpu_sample()
+            delta_usec = usage_after - usage_before
+            elapsed_seconds = time_after - time_before
+            if elapsed_seconds > 0:
+                average_cores = delta_usec / 1_000_000 / elapsed_seconds
+                LOG.info(
+                    'Container CPU during %s: delta=%d us, elapsed=%.9f s, average=%.6f cores',
+                    function_name, delta_usec, elapsed_seconds, average_cores,
+                )
+        except (OSError, ValueError) as exc:
+            LOG.warning('Could not read cpu.stat after executing %s: %s', function_name, exc)
+
     try:
         peak_bytes = int(MEMORY_PEAK_PATH.read_text())
         LOG.info(
@@ -68,10 +93,17 @@ class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
                 await context.abort(grpc.StatusCode.FAILED_PRECONDITION, 'Function source has not been deployed')
             try:
                 input_bytes = request.binary_input if request.HasField('binary_input') else None
-                result = self.execute(input_bytes, list(request.args))
+                args = list(request.args)
+                try:
+                    cpu_before = read_cpu_sample()
+                except (OSError, ValueError) as exc:
+                    cpu_before = None
+                    LOG.warning('Could not read cpu.stat before executing %s: %s', request.name, exc)
+
+                result = self.execute(input_bytes, args)
                 if result is not None and not isinstance(result, (bytes, str)):
                     raise TypeError('Python function must return bytes, str, or None')
-                log_memory_peak(request.name)
+                log_resource_usage(request.name, cpu_before)
                 if isinstance(result, bytes):
                     return function_pb2.ExecutionResult(binary_result=result)
                 return function_pb2.ExecutionResult(result=result or '')
