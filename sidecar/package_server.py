@@ -6,6 +6,7 @@ import tempfile
 import zipfile
 
 import grpc
+from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 import function_pb2
 import function_pb2_grpc
 from opentelemetry import trace
@@ -50,8 +51,13 @@ class SidecarPackageReceiver(function_pb2_grpc.FunctionDeploymentServicer):
 
 async def start_package_server(code_path):
     server = grpc.aio.server(options=[('grpc.max_receive_message_length', -1)])
+    health_servicer = health.aio.HealthServicer()
+    # Remain NOT_SERVING until the Sidecar finishes NFD prefix registration.
+    await health_servicer.set(
+        health.OVERALL_HEALTH, health_pb2.HealthCheckResponse.NOT_SERVING)
     function_pb2_grpc.add_FunctionDeploymentServicer_to_server(SidecarPackageReceiver(code_path), server)
+    health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
     if not server.add_insecure_port('0.0.0.0:50052'):
         raise RuntimeError('Cannot bind package upload port 50052')
     await server.start()
-    return server
+    return server, health_servicer
