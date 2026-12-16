@@ -43,18 +43,21 @@ class FunctionPodMonitor:
                 }
                 return result
             has_failure = self.has_container_failure(pod)
-            # Pending may be normal startup; wait until the deadline.
-            if (not has_failure
-                    and pod.status.phase == 'Pending' and time.monotonic() < deadline):
+            is_terminal = pod.status is not None and pod.status.phase in ('Failed', 'Succeeded')
+            is_ready = self.is_pod_ready(pod)
+            # Pending or Running-but-not-yet-Ready may be normal startup; wait until the deadline.
+            if not has_failure and not is_terminal and not is_ready and time.monotonic() < deadline:
                 time.sleep(1)
                 continue
 
             return self.collect_result(prefix, pod)
 
     def collect_result(self, prefix, pod):
+        is_ready = self.is_pod_ready(pod)
+        phase = (pod.status.phase if pod.status is not None else None) or 'Unknown'
         result = {
             'name': prefix, 'pod_name': pod.metadata.name, 'node_name': self.node_name,
-            'phase': pod.status.phase or 'Unknown',
+            'phase': phase, 'ready': is_ready,
         }
         execution_failures = self.containers_with_execution_failure(pod)
         startup_failures = self.containers_with_startup_failure(pod)
@@ -62,9 +65,39 @@ class FunctionPodMonitor:
             self._collect_container_error_logs(pod.metadata.name, execution_failures, result)
         if startup_failures:
             self._collect_startup_errors(pod.metadata.uid, startup_failures, result)
-        elif result.get('log_errors') or (not execution_failures and pod.status.phase != 'Running'):
+        elif not execution_failures and not is_ready:
+            if phase == 'Running':
+                result.setdefault('reason', 'PodNotReady')
+                unready = self.unready_containers(pod)
+                if unready:
+                    result['unready_containers'] = [status.name for status in unready]
+                    started_unready = [
+                        status for status in unready
+                        if status.state is not None
+                        and (status.state.running is not None or status.state.terminated is not None)
+                    ]
+                    if started_unready:
+                        self._collect_container_error_logs(pod.metadata.name, started_unready, result)
+            self._collect_events(pod.metadata.uid, result)
+        elif result.get('log_errors'):
             self._collect_events(pod.metadata.uid, result)
         return result
+
+    def is_pod_ready(self, pod):
+        if pod.status is None or pod.status.phase != 'Running':
+            return False
+        for condition in pod.status.conditions or []:
+            if condition.type == 'Ready':
+                return condition.status == 'True'
+        return False
+
+    def unready_containers(self, pod):
+        if pod.status is None:
+            return []
+        return [
+            status for status in (pod.status.container_statuses or [])
+            if not status.ready
+        ]
 
     def _all_container_statuses(self, pod):
         # fields for pod.status: https://github.com/kubernetes-client/python/blob/master/kubernetes/docs/V1PodStatus.md
