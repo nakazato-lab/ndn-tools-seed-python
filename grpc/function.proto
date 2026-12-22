@@ -19,6 +19,15 @@ message ExecutionRequest {
 message ExecutionResult {
   string result = 1;
   optional bytes binary_result = 2;
+  ExecutionMetrics metrics = 3;
+}
+
+message ExecutionMetrics {
+  // Function container's cgroup memory peak since startup, sampled after execution.
+  optional uint64 memory_peak_bytes = 1;
+  // Function container's cgroup CPU time used during the measurement interval.
+  optional uint64 cpu_usage_usec = 2;
+  optional double cpu_average_cores = 3;
 }
 
 message PackageRequest {

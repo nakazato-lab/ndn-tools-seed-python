@@ -18,40 +18,56 @@ from tracing import setup_tracing, function_span
 LOG = logging.getLogger(__name__)
 CPU_STAT_PATH = Path('/sys/fs/cgroup/cpu.stat')
 MEMORY_PEAK_PATH = Path('/sys/fs/cgroup/memory.peak')
+UINT64_MAX = (1 << 64) - 1
 
 
 def read_cpu_sample():
     for line in CPU_STAT_PATH.read_text().splitlines():
         key, _, value = line.partition(' ')
         if key == 'usage_usec':
-            return int(value), time.monotonic()
+            usage_usec = int(value)
+            if not 0 <= usage_usec <= UINT64_MAX:
+                raise ValueError('usage_usec is outside the uint64 range')
+            return usage_usec, time.monotonic()
     raise ValueError('usage_usec is missing from cpu.stat')
 
 
-def log_resource_usage(function_name, cpu_before):
+def collect_resource_usage(function_name, cpu_before):
+    metrics = function_pb2.ExecutionMetrics()
     if cpu_before is not None:
         try:
             usage_before, time_before = cpu_before
             usage_after, time_after = read_cpu_sample()
             delta_usec = usage_after - usage_before
+            if delta_usec < 0:
+                raise ValueError('usage_usec decreased during execution')
+            metrics.cpu_usage_usec = delta_usec
             elapsed_seconds = time_after - time_before
             if elapsed_seconds > 0:
                 average_cores = delta_usec / 1_000_000 / elapsed_seconds
+                metrics.cpu_average_cores = average_cores
                 LOG.info(
                     'Container CPU during %s: delta=%d us, elapsed=%.9f s, average=%.6f cores',
                     function_name, delta_usec, elapsed_seconds, average_cores,
                 )
+            else:
+                LOG.warning('Could not calculate average CPU cores for %s: nonpositive elapsed time',
+                            function_name)
         except (OSError, ValueError) as exc:
-            LOG.warning('Could not read cpu.stat after executing %s: %s', function_name, exc)
+            LOG.warning('Could not measure container CPU after executing %s: %s', function_name, exc)
 
     try:
         peak_bytes = int(MEMORY_PEAK_PATH.read_text())
+        if not 0 <= peak_bytes <= UINT64_MAX:
+            raise ValueError('memory.peak is outside the uint64 range')
+        metrics.memory_peak_bytes = peak_bytes
         LOG.info(
             'Container memory peak after %s: %d bytes (%.2f MiB)',
             function_name, peak_bytes, peak_bytes / (1024 ** 2),
         )
     except (OSError, ValueError) as exc:
         LOG.warning('Could not read memory.peak after executing %s: %s', function_name, exc)
+    return metrics
 
 
 class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
@@ -103,10 +119,14 @@ class PythonFunctionServicer(function_pb2_grpc.FunctionRuntimeServicer):
                 result = self.execute(input_bytes, args)
                 if result is not None and not isinstance(result, (bytes, str)):
                     raise TypeError('Python function must return bytes, str, or None')
-                log_resource_usage(request.name, cpu_before)
+                metrics = collect_resource_usage(request.name, cpu_before)
                 if isinstance(result, bytes):
-                    return function_pb2.ExecutionResult(binary_result=result)
-                return function_pb2.ExecutionResult(result=result or '')
+                    response = function_pb2.ExecutionResult(binary_result=result)
+                else:
+                    response = function_pb2.ExecutionResult(result=result or '')
+                if metrics.ListFields():
+                    response.metrics.CopyFrom(metrics)
+                return response
             except Exception as exc:
                 LOG.exception('Function execution failed')
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
