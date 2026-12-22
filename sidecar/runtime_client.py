@@ -1,9 +1,13 @@
 """Call the NDN or Python gRPC runtime in the Function container."""
 import asyncio
+import logging
 
 import grpc
 import function_pb2_grpc
 from ndnc.grpc import interpreter_pb2, interpreter_pb2_grpc
+
+
+LOG = logging.getLogger(__name__)
 
 
 class FunctionRuntimeClient:
@@ -31,6 +35,9 @@ class FunctionRuntimeClient:
             return response.text.encode('utf-8'), 'result_ref'
 
         response = self.stub.Execute(request, timeout=20, metadata=metadata)
+        if response.HasField('metrics'):
+            metrics = {field.name: value for field, value in response.metrics.ListFields()}
+            LOG.info('Received Function container metrics for %s: %s', request.name, metrics)
         if response.HasField('binary_result'):
             return response.binary_result, 'image_ref'
         return response.result.encode('utf-8'), 'result_ref'
