@@ -77,6 +77,13 @@ class PodManifestBuilder:
                      + runtime_command,
                  ],
                  'env': [{'name': 'FUNCTION_CODE_PATH', 'value': code_path.replace('$', '$$')}],
+                 'readinessProbe': {
+                     'grpc': {'port': 50051},
+                     'initialDelaySeconds': 1,
+                     'periodSeconds': 1,
+                     'timeoutSeconds': 1,
+                     'failureThreshold': 3,
+                 },
                  'volumeMounts': mounts.copy()},
                 {'name': 'sidecar', 'image': self.sidecar_image,
                  'command': ['/bin/bash', '-ec'],
@@ -88,6 +95,13 @@ class PodManifestBuilder:
                      'seed-sidecar', prefix,
                  ],
                  'env': [{'name': 'FUNCTION_CODE_PATH', 'value': code_path.replace('$', '$$')}],
+                 'readinessProbe': {
+                     'grpc': {'port': 50052},
+                     'initialDelaySeconds': 1,
+                     'periodSeconds': 1,
+                     'timeoutSeconds': 1,
+                     'failureThreshold': 3,
+                 },
                  'volumeMounts': mounts.copy()},
             ],
             'volumes': [
